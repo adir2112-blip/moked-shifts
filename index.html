@@ -550,19 +550,23 @@ let localAgents = []; // in-memory cache
 // ══════════════════════════════════════════════════════════
 //  WEEK DATES
 // ══════════════════════════════════════════════════════════
+// השבוע שהמערכת מציגה: עד ראשון 18:00 (שעת האיפוס השבועי) — השבוע הנוכחי,
+// שהסידור שלו כבר נבנה; מראשון 18:00 — השבוע הבא, שאליו מגישים אילוצים.
+// קודם יום ראשון כולו נחשב כבר "השבוע הבא", וביום ראשון בבוקר הסידור הציג
+// את התאריכים של השבוע שאחריו (29.11 במקום 22.11). מחושב לפי שעון ישראל.
 function getNextWeekDates() {
-  const today = new Date();
-  const dow = today.getDay();
-  const skip = dow === 0 ? 7 : 7 - dow;
-  const sun = new Date(today); sun.setDate(today.getDate() + skip);
+  const p = israelParts(Date.now());
+  const offset = (p.dow === 0 && p.h < 18) ? 0 : 7 - p.dow;
   const dates = {};
   DAYS.forEach((d, i) => {
-    const dt = new Date(sun); dt.setDate(sun.getDate() + i);
-    dates[d] = { date:dt, label:dt.toLocaleDateString('he-IL',{day:'2-digit',month:'2-digit'}) };
+    const dt = new Date(Date.UTC(p.y, p.m - 1, p.d + offset + i));
+    dates[d] = { date:dt, label:dt.toLocaleDateString('he-IL',{day:'2-digit',month:'2-digit',timeZone:'UTC'}) };
   });
   return dates;
 }
 const WEEK_DATES = getNextWeekDates();
+// טאב שנשאר פתוח מעבר לראשון 18:00 — מעדכנים את התאריכים בלי רענון
+setInterval(() => Object.assign(WEEK_DATES, getNextWeekDates()), 60000);
 
 // ══════════════════════════════════════════════════════════
 //  JSONBIN API — READ / WRITE
