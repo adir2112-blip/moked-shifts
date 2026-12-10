@@ -2106,6 +2106,9 @@ async function saveWeeklySnapshot() {
           digital9: sched[day].digital9.map(a => a.name),
           dayOff:   sched[day].dayOff.map(a => a.name),
           takanim:  sched[day].takanim?.total || 0,
+          // התקן של כל נציג ביום — לסיכום "מי הגיע" בהיסטוריה
+          units: [['shift8',8,17],['shift9',9,18],['digital8',8,17],['digital9',9,18]].flatMap(([row, st, en]) =>
+            sched[day][row].map(a => ({ n: a.name, u: Math.round(entryTakan(a, st, en) * 1000) / 1000 }))),
           shared:   shared[day].map(x => `${x.name} · ${x.shift} · ${x.activity}`)
         }))
       };
@@ -2121,15 +2124,76 @@ async function saveWeeklySnapshot() {
   } catch(e) { console.error('שגיאה בשמירת snapshot:', e); }
 }
 
-async function renderScheduleHistory() {
-  const pane = document.getElementById('mgScheduleHistoryPane');
-  pane.innerHTML = `<div class="empty"><div class="spinner"></div><p>טוען היסטוריה...</p></div>`;
+// ══════════════════════════════════════════════════════════
+//  "מי הגיע למשמרת" — סימון נוכחות על שמות בהיסטוריית הסידורים
+//  /attendance/<מפתח שבוע>/<פעילות>/<יום>/<שם> = {s:'green'|'yellow'|'red', by, at}
+// ══════════════════════════════════════════════════════════
+let _histCache = null; // { allSnaps, attendance } — לציור מחדש אחרי סימון, בלי טעינה מהשרת
+const ATT_STYLES = {
+  green:  { icon:'✅', label:'הגיע',            style:'background:#1f9d55;color:#fff;border-color:#1f9d55' },
+  yellow: { icon:'❓', label:'עדיין לא הגיע',   style:'background:#f2c94c;color:#5a4300;border-color:#d4a514' },
+  red:    { icon:'❌', label:'לא הגיע',         style:'background:#dc4444;color:#fff;border-color:#dc4444' },
+};
+const attNameKey = name => String(name).replace(/[.#$/\[\]]/g, '_');
 
-  let allSnaps = {};
+function getAttendance(snapKey, activity, day, name) {
+  return _histCache?.attendance?.[snapKey]?.[activity]?.[day]?.[attNameKey(name)]?.s || '';
+}
+
+function openAttendanceMenu(el) {
+  closeAttendanceMenu();
+  const { snap, act, day, name } = el.dataset;
+  const cur = getAttendance(snap, act, day, decodeURIComponent(name));
+  const menu = document.createElement('div');
+  menu.id = 'attMenu';
+  menu.style.cssText = 'position:fixed;z-index:9999;background:var(--surface);border:1px solid var(--border);border-radius:10px;box-shadow:0 6px 24px rgba(0,0,0,.25);padding:6px;display:flex;flex-direction:column;gap:4px;min-width:150px';
+  const btn = (s, text, style) => `<button data-s="${s}" style="font-family:inherit;font-size:.82rem;font-weight:700;padding:7px 10px;border-radius:7px;border:1px solid var(--border);cursor:pointer;text-align:right;${style}${cur===s?';outline:2px solid var(--accent)':''}">${text}</button>`;
+  menu.innerHTML = `<div style="font-size:.75rem;color:var(--muted);padding:2px 4px 4px">${decodeURIComponent(name)} — יום ${day}</div>`
+    + Object.entries(ATT_STYLES).map(([s, a]) => btn(s, `${a.icon} ${a.label}`, a.style)).join('')
+    + btn('', '↩ בלי סימון', 'background:var(--bg);color:var(--muted)');
+  menu.querySelectorAll('button').forEach(b => b.onclick = () => { closeAttendanceMenu(); setAttendance(snap, act, day, decodeURIComponent(name), b.dataset.s); });
+  document.body.appendChild(menu);
+  const r = el.getBoundingClientRect();
+  menu.style.top  = Math.min(r.bottom + 4, window.innerHeight - menu.offsetHeight - 8) + 'px';
+  menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - menu.offsetWidth - 8)) + 'px';
+  setTimeout(() => document.addEventListener('click', closeAttendanceMenu, { once:true }), 0);
+}
+
+function closeAttendanceMenu() {
+  document.getElementById('attMenu')?.remove();
+}
+
+async function setAttendance(snapKey, activity, day, name, status) {
+  const url = FB_URL + `/attendance/${encodeURIComponent(snapKey)}/${encodeURIComponent(activity)}/${encodeURIComponent(day)}/${encodeURIComponent(attNameKey(name))}.json`;
+  const att = _histCache.attendance;
+  const dayObj = ((att[snapKey] ||= {})[activity] ||= {})[day] ||= {};
+  const prev = dayObj[attNameKey(name)];
+  if (status) dayObj[attNameKey(name)] = { s: status, by: currentUser?.fullName || '', at: Date.now() };
+  else delete dayObj[attNameKey(name)];
+  renderScheduleHistory(true);
   try {
-    const res  = await fbFetch(FB_URL + '/scheduleHistory.json');
-    allSnaps   = await res.json() || {};
-  } catch(e) { pane.innerHTML = `<div class="empty"><p>שגיאה בטעינה</p></div>`; return; }
+    const res = await fbFetch(url, status
+      ? { method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify(dayObj[attNameKey(name)]) }
+      : { method:'DELETE' });
+    if (!res.ok) throw new Error('שמירה נכשלה (' + res.status + ')');
+  } catch(e) {
+    // השמירה נכשלה — מחזירים את הסימון הקודם כדי שהמסך לא יציג משהו שלא נשמר
+    if (prev) dayObj[attNameKey(name)] = prev; else delete dayObj[attNameKey(name)];
+    renderScheduleHistory(true);
+    showToast('שגיאה בשמירת הנוכחות: ' + e.message);
+  }
+}
+
+async function renderScheduleHistory(fromCache) {
+  const pane = document.getElementById('mgScheduleHistoryPane');
+  if (!fromCache || !_histCache) {
+    pane.innerHTML = `<div class="empty"><div class="spinner"></div><p>טוען היסטוריה...</p></div>`;
+    try {
+      const [res, resAtt] = await Promise.all([fbFetch(FB_URL + '/scheduleHistory.json'), fbFetch(FB_URL + '/attendance.json')]);
+      _histCache = { allSnaps: await res.json() || {}, attendance: await resAtt.json() || {} };
+    } catch(e) { pane.innerHTML = `<div class="empty"><p>שגיאה בטעינה</p></div>`; return; }
+  }
+  const allSnaps = Object.fromEntries(Object.entries(_histCache.allSnaps).filter(([, v]) => v).map(([k, v]) => [k, { ...v, _key: k }]));
 
   // מהחדש לישן. התווית ("25.10–30.10") בלי שנה ומתחילה ביום, כך שמיון
   // טקסט ערבב את השבועות — ממיינים לפי תאריך יום ראשון, עם השנה מ-savedAt
@@ -2197,23 +2261,33 @@ async function renderScheduleHistory() {
         ? names.map(n => `<span class="${cls}" style="cursor:default">${n}</span>`).join('')
         : `<span class="no-one">—</span>`;
 
+      // שמות במשמרת — לחיצים לסימון "מי הגיע"
+      const attPills = (names, cls, dayName) => names.length
+        ? names.map(n => {
+            const st = ATT_STYLES[getAttendance(snap._key, activity, dayName, n)];
+            return `<span class="${cls}" style="cursor:pointer;${st ? st.style : ''}" title="לחץ לסימון הגעה"
+              data-snap="${snap._key}" data-act="${activity}" data-day="${dayName}" data-name="${encodeURIComponent(n)}"
+              onclick="event.stopPropagation();openAttendanceMenu(this)">${st ? st.icon + ' ' : ''}${n}</span>`;
+          }).join('')
+        : `<span class="no-one">—</span>`;
+
       // שורה 08
       const label8 = isSingle
         ? `☀️<br>${(actShift.single||'').replace('–','–<br>')}`
         : `☀️<br>שיחות<br>08:00<br>–<br>17:00`;
-      const row8 = days.map(d => `<td class="sch-td td-8">${pills(d.shift8||[],'p8')}</td>`).join('');
+      const row8 = days.map(d => `<td class="sch-td td-8">${attPills(d.shift8||[],'p8',d.day)}</td>`).join('');
 
       // שורה 09 — רק למובמנט
       const row9HTML = !isSingle
-        ? `<tr><td class="sch-row-label lbl-9">🌤️<br>שיחות<br>09:00<br>–<br>18:00</td>${days.map(d=>`<td class="sch-td td-9">${pills(d.shift9||[],'p9')}</td>`).join('')}</tr>`
+        ? `<tr><td class="sch-row-label lbl-9">🌤️<br>שיחות<br>09:00<br>–<br>18:00</td>${days.map(d=>`<td class="sch-td td-9">${attPills(d.shift9||[],'p9',d.day)}</td>`).join('')}</tr>`
         : '';
 
       // שורות דיגיטל
       let digitalRows = '';
       if (hasDigital) {
-        const rowD8 = days.map(d => `<td class="sch-td td-d8">${pills(d.digital8||[],'pd8')}</td>`).join('');
+        const rowD8 = days.map(d => `<td class="sch-td td-d8">${attPills(d.digital8||[],'pd8',d.day)}</td>`).join('');
         if (isMovement) {
-          const rowD9 = days.map(d => `<td class="sch-td td-d9">${pills(d.digital9||[],'pd9')}</td>`).join('');
+          const rowD9 = days.map(d => `<td class="sch-td td-d9">${attPills(d.digital9||[],'pd9',d.day)}</td>`).join('');
           digitalRows = `
             <tr><td class="sch-row-label lbl-d8">💻<br>דיגיטל<br>08:00<br>–<br>17:00</td>${rowD8}</tr>
             <tr><td class="sch-row-label lbl-d9">💻<br>דיגיטל<br>09:00<br>–<br>18:00</td>${rowD9}</tr>`;
@@ -2241,6 +2315,22 @@ async function renderScheduleHistory() {
         </td>`;
       }).join('');
 
+      // שורת "מי הגיע": כמה סומנו בירוק, וכמה תקנים זה לעומת המתוכנן.
+      // בשבועות שנשמרו לפני שנשמר תקן לכל נציג (units) — כל נציג = תקן מלא
+      const anyMarked = days.some(d => Object.keys(_histCache.attendance?.[snap._key]?.[activity]?.[d.day] || {}).length);
+      const rowAttendance = !anyMarked ? '' : days.map(d => {
+        const names = [...(d.shift8||[]), ...(d.shift9||[]), ...(d.digital8||[]), ...(d.digital9||[])];
+        const unitOf = n => (d.units || []).find(x => x.n === n)?.u ?? 1;
+        const by = s => names.filter(n => getAttendance(snap._key, activity, d.day, n) === s);
+        const green = by('green'), yellow = by('yellow'), red = by('red');
+        const arrivedT = green.reduce((t, n) => t + unitOf(n), 0);
+        return `<td class="sch-td" style="text-align:center;vertical-align:middle;background:var(--s2)">
+          <div style="font-size:.9rem;font-weight:900;color:#1f9d55">✅ ${green.length}/${names.length}</div>
+          <div style="font-size:.72rem;font-weight:700;color:var(--text)">${fmtT(arrivedT)} / ${fmtT(d.takanim||0)} תקנים</div>
+          ${yellow.length || red.length ? `<div style="font-size:.68rem;color:var(--muted)">${yellow.length ? '❓' + yellow.length + ' ' : ''}${red.length ? '❌' + red.length : ''}</div>` : ''}
+        </td>`;
+      }).join('');
+
       return `
         <div style="margin-bottom:20px">
           <div style="background:${ac.bg};border:1px solid ${ac.border};border-radius:8px 8px 0 0;padding:10px 14px;display:flex;align-items:center;gap:10px">
@@ -2260,6 +2350,10 @@ async function renderScheduleHistory() {
                   <td class="sch-row-label" style="background:var(--s2);color:var(--muted);font-size:.7rem">📊<br>תקנים</td>
                   ${rowTakanim}
                 </tr>
+                ${rowAttendance ? `<tr>
+                  <td class="sch-row-label" style="background:var(--s2);color:#1f9d55;font-size:.7rem">✅<br>הגיעו</td>
+                  ${rowAttendance}
+                </tr>` : ''}
               </tbody>
             </table>
           </div>
@@ -2986,6 +3080,21 @@ async function sendScheduleEmailsToAll(agentList, sched) {
   }
 }
 
+// כמה תקן נציג אחד במשמרת: 1, או חלק יחסי ביציאה מוקדמת/התחלה מאוחרת.
+// במובמנט נמדד לפי שעות המשמרת שבה שובץ (start–end), בשאר לפי 08–18.
+function entryTakan(a, start, end) {
+  const FULL_SHIFT = 8.5;
+  const [from, to] = a.activity === 'מובמנט' ? [start, end] : [8, 18];
+  if (a.constraintType === 'early' && a.time) {
+    const [h, m] = a.time.split(':').map(Number);
+    return Math.max(0, (h + m/60) - from) / FULL_SHIFT;
+  } else if (a.constraintType === 'late' && a.time) {
+    const [h, m] = a.time.split(':').map(Number);
+    return Math.max(0, to - (h + m/60)) / FULL_SHIFT;
+  }
+  return 1;
+}
+
 function buildSchedule(agentList) {
   const result = {};
   const FULL_SHIFT = 8.5;
@@ -3065,17 +3174,7 @@ function buildSchedule(agentList) {
 
     // במובמנט התחלה/סיום נמדדים לפי שעות המשמרת שבה העובד שובץ בפועל
     // (יציאה מוקדמת ב-14:00 במשמרת 09–18 = 5 שעות, לא 6)
-    const calcTakanim = (list, start, end) => list.reduce((sum, a) => {
-      const [from, to] = a.activity === 'מובמנט' ? [start, end] : [8, 18];
-      if (a.constraintType === 'early' && a.time) {
-        const [h, m] = a.time.split(':').map(Number);
-        return sum + Math.max(0, (h + m/60) - from) / FULL_SHIFT;
-      } else if (a.constraintType === 'late' && a.time) {
-        const [h, m] = a.time.split(':').map(Number);
-        return sum + Math.max(0, to - (h + m/60)) / FULL_SHIFT;
-      }
-      return sum + 1;
-    }, 0);
+    const calcTakanim = (list, start, end) => list.reduce((sum, a) => sum + entryTakan(a, start, end), 0);
 
     const takanim = {
       shift8:   calcTakanim(shift8, 8, 17),
