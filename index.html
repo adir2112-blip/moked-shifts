@@ -2083,7 +2083,10 @@ function scheduleWeeklySave() {
   }, 60000);
 }
 
-async function saveWeeklySnapshot() {
+// שומר את הסידור של השבוע להיסטוריה. נקרא גם אוטומטית בכל פעם שמנהל
+// פותח/משנה סידור (auto=true) — כך ההיסטוריה לא תלויה בשמירה של שישי 23:59
+let _lastAutoSnapJSON = '';
+async function saveWeeklySnapshot(auto) {
   try {
     // בנה snapshot לכל פעילות
     const weekLabel = WEEK_DATES['ראשון'].label + '–' + WEEK_DATES['שישי'].label;
@@ -2093,7 +2096,7 @@ async function saveWeeklySnapshot() {
     ACTIVITIES.forEach(activity => {
       const pool = localAgents.filter(a => a.submitted && a.approved && a.activity === activity);
       if (!pool.length) return;
-      const sched = buildSchedule(pool);
+      const sched = buildSchedule(pool, { persist:false });
       const shared = buildSharedRows(activity);
       snapshot.activities[activity] = {
         agentCount: pool.length,
@@ -2114,12 +2117,19 @@ async function saveWeeklySnapshot() {
       };
     });
 
-    await fbFetch(FB_URL + '/scheduleHistory/' + snapKey + '.json', {
+    if (auto) {
+      if (!Object.keys(snapshot.activities).length) return;   // אין עדיין נציגים מאושרים
+      const sig = snapKey + JSON.stringify(snapshot.activities);
+      if (sig === _lastAutoSnapJSON) return;                   // לא השתנה מאז השמירה האחרונה
+      _lastAutoSnapJSON = sig;
+    }
+    const res = await fbFetch(FB_URL + '/scheduleHistory/' + snapKey + '.json', {
       method: 'PUT',
       headers: {'Content-Type':'application/json'},
       body: JSON.stringify(snapshot)
     });
-    addLog('שמירת היסטוריה', 'סידור שבוע ' + weekLabel + ' נשמר');
+    if (!res.ok) { _lastAutoSnapJSON = ''; throw new Error('שמירה נכשלה (' + res.status + ')'); }
+    if (!auto) addLog('שמירת היסטוריה', 'סידור שבוע ' + weekLabel + ' נשמר');
     console.log('✅ snapshot שמור לשבוע', weekLabel);
   } catch(e) { console.error('שגיאה בשמירת snapshot:', e); }
 }
@@ -3017,6 +3027,12 @@ function renderMgScheduleIfGenerated() {
   generateAndRender(true);
 }
 
+let _autoSnapTimer = null;
+function autoSaveHistorySoon() {
+  clearTimeout(_autoSnapTimer);
+  _autoSnapTimer = setTimeout(() => saveWeeklySnapshot(true), 5000);
+}
+
 function generateAndRender(silent) {
   const filterEl  = document.getElementById('actFilter');
   const actFilter = filterEl ? filterEl.value : '';
@@ -3035,6 +3051,7 @@ function generateAndRender(silent) {
   saveScheduleSnapshot();
   // שמור להיסטוריה
   saveToHistory(sched, pool, actFilter);
+  autoSaveHistorySoon();
 }
 
 async function sendScheduleEmailsToAll(agentList, sched) {
@@ -3095,8 +3112,12 @@ function entryTakan(a, start, end) {
   return 1;
 }
 
-function buildSchedule(agentList) {
+function buildSchedule(agentList, opts) {
   const result = {};
+  // persist:false — לתמונת היסטוריה: משבץ רנדומלית על עותק ולא שומר לענן,
+  // כדי ששמירה אוטומטית לא תדרוס נתוני נציגים
+  const persist = !(opts && opts.persist === false);
+  if (!persist) agentList = agentList.map(a => ({ ...a, managerShift: { ...(a.managerShift || {}) } }));
   const FULL_SHIFT = 8.5;
 
   // שלב 1: לנציגים "חופשיים" (none, ללא בחירת מנהל) — קבע שיבוץ רנדומלי פעם אחת ושמור
@@ -3122,7 +3143,7 @@ function buildSchedule(agentList) {
     }
   });
   // שמור לענן בלי לחכות (async fire-and-forget)
-  if (needsSave) saveAgents(localAgents).catch(()=>{});
+  if (needsSave && persist) saveAgents(localAgents).catch(()=>{});
 
   // שלב 2: בנה את הסידור לפי השיבוצים השמורים
   DAYS.forEach(day => {
@@ -4523,6 +4544,7 @@ async function removeAgentFromSchedule(safeKey) {
       const sched = buildSchedule(pool);
       output.innerHTML = renderScheduleTable(sched, pool.length, lastGeneratedFilter||'');
       lastBuiltSched = { sched, pool, actFilter: lastGeneratedFilter||'' };
+      autoSaveHistorySoon();
     } else if (output) {
       output.innerHTML = `<div class="empty"><div class="ico">😕</div><p>אין נציגים מאושרים</p></div>`;
     }
