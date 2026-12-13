@@ -2143,7 +2143,7 @@ const ATT_STYLES = {
   green:  { icon:'✅', label:'הגיע',            style:'background:#1f9d55;color:#fff;border-color:#1f9d55' },
   yellow: { icon:'❓', label:'עדיין לא הגיע',   style:'background:#f2c94c;color:#5a4300;border-color:#d4a514' },
   red:    { icon:'❌', label:'לא הגיע',         style:'background:#dc4444;color:#fff;border-color:#dc4444' },
-  sick:   { icon:'🤒', label:'מחלה',            style:'background:#8e44ad;color:#fff;border-color:#8e44ad' },
+  sick:   { icon:'🤧', label:'מחלה',            style:'background:#8e44ad;color:#fff;border-color:#8e44ad' },
 };
 const attNameKey = name => String(name).replace(/[.#$/\[\]]/g, '_');
 
@@ -2338,7 +2338,7 @@ async function renderScheduleHistory(fromCache) {
         return `<td class="sch-td" style="text-align:center;vertical-align:middle;background:var(--s2)">
           <div style="font-size:.9rem;font-weight:900;color:#1f9d55">✅ ${green.length}/${names.length}</div>
           <div style="font-size:.72rem;font-weight:700;color:var(--text)">${fmtT(arrivedT)} / ${fmtT(d.takanim||0)} תקנים</div>
-          ${yellow.length || red.length || sick.length ? `<div style="font-size:.68rem;color:var(--muted)">${yellow.length ? '❓' + yellow.length + ' ' : ''}${red.length ? '❌' + red.length + ' ' : ''}${sick.length ? '🤒' + sick.length : ''}</div>` : ''}
+          ${yellow.length || red.length || sick.length ? `<div style="font-size:.68rem;color:var(--muted)">${yellow.length ? '❓' + yellow.length + ' ' : ''}${red.length ? '❌' + red.length + ' ' : ''}${sick.length ? '🤧' + sick.length : ''}</div>` : ''}
         </td>`;
       }).join('');
 
