@@ -2112,7 +2112,11 @@ async function saveWeeklySnapshot(auto) {
           // התקן של כל נציג ביום — לסיכום "מי הגיע" בהיסטוריה
           units: [['shift8',8,17],['shift9',9,18],['digital8',8,17],['digital9',9,18]].flatMap(([row, st, en]) =>
             sched[day][row].map(a => ({ n: a.name, u: Math.round(entryTakan(a, st, en) * 1000) / 1000 }))),
-          shared:   shared[day].map(x => `${x.name} · ${x.shift} · ${x.activity}`)
+          shared:   shared[day].map(x => `${x.name} · ${x.shift} · ${x.activity}`),
+          // אילוץ של כל נציג ביום (יציאה מוקדמת/התחלה מאוחרת/מפוצל/הערה) — להצגה בהיסטוריה
+          cons: ['shift8','shift9','digital8','digital9','dayOff'].flatMap(row => sched[day][row])
+            .filter(a => (a.time && ['early','late','split'].includes(a.constraintType)) || a.note)
+            .map(a => ({ n: a.name, t: a.constraintType || '', tm: a.time || '', note: a.note || '' }))
         }))
       };
     });
@@ -2146,6 +2150,30 @@ const ATT_STYLES = {
   sick:   { icon:'🤧', label:'מחלה',            style:'background:#8e44ad;color:#fff;border-color:#8e44ad' },
 };
 const attNameKey = name => String(name).replace(/[.#$/\[\]]/g, '_');
+
+// האילוץ של נציג ביום מסוים בשבוע שבהיסטוריה. שבועות חדשים — נשמר בתמונה (cons);
+// שבועות ישנים — מהאילוצים שהנציג הגיש לאותו שבוע (constraintHistory)
+function histConstraint(snap, d, name) {
+  const saved = (d.cons || []).find(x => x.n === name);
+  if (saved) return { type: saved.t, time: saved.tm, note: saved.note };
+  if (d.cons) return null; // שבוע שנשמר עם אילוצים — לנציג הזה לא היה
+  const agent = (typeof localAgents !== 'undefined' ? localAgents : []).find(a => a.fullName === name);
+  let h = agent?.constraintHistory || [];
+  if (!Array.isArray(h)) h = Object.values(h);
+  const entry = h.filter(x => x && x.week === snap.week).pop();
+  return entry?.constraints?.[d.day] || null;
+}
+
+function histConstraintHTML(c) {
+  if (!c || !c.time) return '';
+  if (c.type === 'split') {
+    const p = c.time.split('-');
+    return `<span class="pact"> 🔀${p[0]||''}–${p[1]||''}<br>↩${p[2]||''}–${p[3]||''}</span>`;
+  }
+  if (c.type === 'early' || c.type === 'late')
+    return `<span class="pact"> ${c.type==='early'?'🏃':'😴'}${c.time}</span>`;
+  return '';
+}
 
 function getAttendance(snapKey, activity, day, name) {
   return _histCache?.attendance?.[snapKey]?.[activity]?.[day]?.[attNameKey(name)]?.s || '';
@@ -2272,13 +2300,26 @@ async function renderScheduleHistory(fromCache) {
         ? names.map(n => `<span class="${cls}" style="cursor:default">${n}</span>`).join('')
         : `<span class="no-one">—</span>`;
 
-      // שמות במשמרת — לחיצים לסימון "מי הגיע"
-      const attPills = (names, cls, dayName) => names.length
+      const noteAttr = c => c?.note ? '💬 ' + String(c.note).replace(/"/g, '&quot;') : '';
+
+      // שמות במשמרת — לחיצים לסימון "מי הגיע", עם האילוץ ליד השם
+      const attPills = (names, cls, d) => names.length
         ? names.map(n => {
-            const st = ATT_STYLES[getAttendance(snap._key, activity, dayName, n)];
-            return `<span class="${cls}" style="cursor:pointer;${st ? st.style : ''}" title="לחץ לסימון הגעה"
-              data-snap="${snap._key}" data-act="${activity}" data-day="${dayName}" data-name="${encodeURIComponent(n)}"
-              onclick="event.stopPropagation();openAttendanceMenu(this)">${st ? st.icon + ' ' : ''}${n}</span>`;
+            const st = ATT_STYLES[getAttendance(snap._key, activity, d.day, n)];
+            const c  = histConstraint(snap, d, n);
+            const title = [noteAttr(c), 'לחץ לסימון הגעה'].filter(Boolean).join(' · ');
+            return `<span class="${cls}" style="cursor:pointer;${st ? st.style : ''}" title="${title}"
+              data-snap="${snap._key}" data-act="${activity}" data-day="${d.day}" data-name="${encodeURIComponent(n)}"
+              onclick="event.stopPropagation();openAttendanceMenu(this)">${st ? st.icon + ' ' : ''}${n}${histConstraintHTML(c)}</span>`;
+          }).join('')
+        : `<span class="no-one">—</span>`;
+
+      // שמות בחופש — עם ההערה (למשל סיבת החופש) במעבר עכבר
+      const offPills = (names, d) => names.length
+        ? names.map(n => {
+            const c = histConstraint(snap, d, n);
+            const t = noteAttr(c);
+            return `<span class="poff" style="cursor:default"${t ? ` title="${t}"` : ''}>${n}${t ? '<span class="pact"> 💬</span>' : ''}</span>`;
           }).join('')
         : `<span class="no-one">—</span>`;
 
@@ -2286,19 +2327,19 @@ async function renderScheduleHistory(fromCache) {
       const label8 = isSingle
         ? `☀️<br>${(actShift.single||'').replace('–','–<br>')}`
         : `☀️<br>שיחות<br>08:00<br>–<br>17:00`;
-      const row8 = days.map(d => `<td class="sch-td td-8">${attPills(d.shift8||[],'p8',d.day)}</td>`).join('');
+      const row8 = days.map(d => `<td class="sch-td td-8">${attPills(d.shift8||[],'p8',d)}</td>`).join('');
 
       // שורה 09 — רק למובמנט
       const row9HTML = !isSingle
-        ? `<tr><td class="sch-row-label lbl-9">🌤️<br>שיחות<br>09:00<br>–<br>18:00</td>${days.map(d=>`<td class="sch-td td-9">${attPills(d.shift9||[],'p9',d.day)}</td>`).join('')}</tr>`
+        ? `<tr><td class="sch-row-label lbl-9">🌤️<br>שיחות<br>09:00<br>–<br>18:00</td>${days.map(d=>`<td class="sch-td td-9">${attPills(d.shift9||[],'p9',d)}</td>`).join('')}</tr>`
         : '';
 
       // שורות דיגיטל
       let digitalRows = '';
       if (hasDigital) {
-        const rowD8 = days.map(d => `<td class="sch-td td-d8">${attPills(d.digital8||[],'pd8',d.day)}</td>`).join('');
+        const rowD8 = days.map(d => `<td class="sch-td td-d8">${attPills(d.digital8||[],'pd8',d)}</td>`).join('');
         if (isMovement) {
-          const rowD9 = days.map(d => `<td class="sch-td td-d9">${attPills(d.digital9||[],'pd9',d.day)}</td>`).join('');
+          const rowD9 = days.map(d => `<td class="sch-td td-d9">${attPills(d.digital9||[],'pd9',d)}</td>`).join('');
           digitalRows = `
             <tr><td class="sch-row-label lbl-d8">💻<br>דיגיטל<br>08:00<br>–<br>17:00</td>${rowD8}</tr>
             <tr><td class="sch-row-label lbl-d9">💻<br>דיגיטל<br>09:00<br>–<br>18:00</td>${rowD9}</tr>`;
@@ -2313,7 +2354,7 @@ async function renderScheduleHistory(fromCache) {
         : '';
 
       // שורת חופש
-      const rowOff = days.map(d => `<td class="sch-td td-off">${pills(d.dayOff||[],'poff')}</td>`).join('');
+      const rowOff = days.map(d => `<td class="sch-td td-off">${offPills(d.dayOff||[],d)}</td>`).join('');
 
       // שורת תקנים
       const fmtT = n => { if(!n) return '—'; const r=Math.round(n*4)/4; return r%1===0?r.toString():r.toFixed(2).replace(/\.?0+$/,''); };
