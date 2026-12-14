@@ -666,6 +666,8 @@ async function saveAgent(agent) {
   const idx = localAgents.findIndex(a => a.key === agent.key);
   if (idx >= 0) localAgents[idx] = agent; else localAgents.push(agent);
   await updateAgentInDB(agent);
+  // כל שינוי של מנהל בנציג (גם מלשונית נציגים, לא רק מהסידור) — מעדכן את ההיסטוריה
+  if (currentUser?.managerEmail) autoSaveHistorySoon();
 }
 
 function agentKey(fn, ln, phone) {
