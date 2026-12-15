@@ -76,6 +76,7 @@ select.csel.v-off{color:var(--danger);border-color:rgba(255,123,114,.4)}
 select.csel.v-late{color:var(--warn);border-color:rgba(240,136,62,.4)}
 select.csel.v-early{color:var(--green);border-color:rgba(63,185,80,.4)}
 select.csel.v-none{color:var(--muted)}
+select.csel.v-range{color:var(--accent);border-color:rgba(88,166,255,.4)}
 select.csel.v-split{color:var(--purple);border-color:rgba(188,140,255,.4)}
 .time-cell{display:flex;align-items:center;gap:6px;justify-content:center}
 .time-lbl{font-size:.72rem;white-space:nowrap}
@@ -432,7 +433,31 @@ const COPTS = [
   {v:'late',  l:'התחלה מאוחרת',   e:'🌙'},
   {v:'early', l:'יציאה מוקדמת',   e:'🌅'},
   {v:'split', l:'פיצול משמרת',    e:'🔀'},
+  {v:'range', l:'התחלה מאוחרת + יציאה מוקדמת', e:'⏱'},
 ];
+
+// "התחלה מאוחרת + יציאה מוקדמת" (range): time = "10:00-14:00"
+function rangeParts(t) { const p = String(t || '').split('-'); return [p[0] || '', p[1] || '']; }
+function hhmmToNum(t) { const [h, m] = String(t || '').split(':').map(Number); return isNaN(h) ? NaN : h + (m || 0) / 60; }
+// טקסט שעות של אילוץ — לסקירות, היסטוריית נציג ומיילים
+function constraintTimeText(c) {
+  if (!c || !c.time) return '';
+  if (c.type === 'split') { const p = c.time.split('-'); return ` (${p[0]}–${p[1]} | ${p[2]}–${p[3]})`; }
+  if (c.type === 'range') { const [f, t] = rangeParts(c.time); return ` (מ-${f || '?'} עד ${t || '?'})`; }
+  return ` (${c.type === 'late' ? 'מ-' : 'עד '}${c.time})`;
+}
+// שני שדות שעה: מתחיל ב (😴) / מסיים ב (🏃). attrs(i) מחזיר את המאפיינים לשדה i
+function rangeInputsHTML(time, attrs) {
+  const [f, t] = rangeParts(time);
+  return `<div style="display:flex;flex-direction:column;gap:4px;margin-top:4px">
+    <div class="time-cell"><span class="time-lbl" style="color:var(--warn)">😴 מתחיל ב:</span><input class="time-inp" type="time" min="08:00" max="18:00" value="${f}" ${attrs(0)}/></div>
+    <div class="time-cell"><span class="time-lbl" style="color:var(--green)">🏃 מסיים ב:</span><input class="time-inp" type="time" min="08:00" max="18:00" value="${t}" ${attrs(1)}/></div>
+  </div>`;
+}
+function rangeIsValid(time) {
+  const [f, t] = rangeParts(time);
+  return !!f && !!t && hhmmToNum(f) < hhmmToNum(t);
+}
 
 // שעות עבודה קבועות לכל פעילות
 // מובמנט: שיחות = 08–17 / 09–18, דיגיטל = 08–17 / 09–18 (כמו קודם)
@@ -862,6 +887,7 @@ function renderUsersTab() {
           if (c.type === 'off') return s;
           if (c.type === 'early' && c.time) { const [hh,mm]=c.time.split(':').map(Number); return s + Math.max(0,(hh+mm/60)-8)/FULL; }
           if (c.type === 'late'  && c.time) { const [hh,mm]=c.time.split(':').map(Number); return s + Math.max(0,18-(hh+mm/60))/FULL; }
+          if (c.type === 'range' && rangeIsValid(c.time)) { const [f,t]=rangeParts(c.time); return s + Math.max(0,Math.min(18,hhmmToNum(t))-Math.max(8,hhmmToNum(f)))/FULL; }
           return s + 1;
         }, 0);
       });
@@ -939,7 +965,7 @@ function openUserHistory(safeKey) {
   if (!agent) return;
   const hist = agent.constraintHistory || [];
   const panel = document.getElementById('userHistoryPanel');
-  const COPTS_MAP = {none:'רגיל', off:'חופש', late:'התחלה מאוחרת', early:'יציאה מוקדמת', split:'פיצול משמרת'};
+  const COPTS_MAP = {none:'רגיל', off:'חופש', late:'התחלה מאוחרת', early:'יציאה מוקדמת', split:'פיצול משמרת', range:'התחלה מאוחרת + יציאה מוקדמת'};
 
   if (!hist.length) {
     panel.innerHTML = `<div class="card" style="border-color:rgba(88,166,255,.2)"><p style="color:var(--muted)">אין היסטוריה עדיין ל-${agent.fullName}</p></div>`;
@@ -951,8 +977,8 @@ function openUserHistory(safeKey) {
     const rows = DAYS.map(day => {
       const c = h.constraints?.[day] || {type:'none'};
       const label = COPTS_MAP[c.type]||'רגיל';
-      const color = c.type==='off' ? 'var(--danger)' : c.type==='late' ? 'var(--warn)' : c.type==='early' ? 'var(--green)' : 'var(--muted)';
-      const timeStr = c.type==='split'&&c.time ? (() => { const p=c.time.split('-'); return ` (${p[0]}–${p[1]} | ${p[2]}–${p[3]})`; })() : c.time ? ` (${c.time})` : '';
+      const color = c.type==='off' ? 'var(--danger)' : c.type==='late' ? 'var(--warn)' : c.type==='early' ? 'var(--green)' : c.type==='range' ? 'var(--accent)' : 'var(--muted)';
+      const timeStr = constraintTimeText(c);
       return `<span style="display:inline-block;background:var(--s2);border-radius:6px;padding:2px 8px;font-size:.75rem;margin:2px;color:${color}">יום ${day}: ${label}${timeStr}</span>`;
     }).join('');
     return `<div style="padding:10px;border-bottom:1px solid var(--border)">
@@ -1575,6 +1601,8 @@ function agentSetType(day, value) {
       cell.innerHTML = `<div class="time-cell"><span class="time-lbl" style="color:var(--warn)">משעה:</span><input class="time-inp" type="time" min="08:00" max="18:00" value="${t}" onchange="agentSetTime('${day}',this.value)"/></div>${showNote ? noteField : ''}`;
     } else if (value==='early') {
       cell.innerHTML = `<div class="time-cell"><span class="time-lbl" style="color:var(--green)">עד שעה:</span><input class="time-inp" type="time" min="08:00" max="18:00" value="${t}" onchange="agentSetTime('${day}',this.value)"/></div>${showNote ? noteField : ''}`;
+    } else if (value==='range') {
+      cell.innerHTML = rangeInputsHTML(t, i => `oninput="agentSetRangeTime('${day}',${i},this.value)"`) + (showNote ? noteField : '');
     } else if (value==='off') {
       cell.innerHTML = noteField;
     } else if (value==='split') {
@@ -1595,6 +1623,13 @@ function agentSetSplitTime(day, idx, value) {
   if (!agentDraft[day]) agentDraft[day] = {type:'split', time:'', note:''};
   const parts = (agentDraft[day].time||'').split('-');
   while (parts.length < 4) parts.push('');
+  parts[idx] = value;
+  agentDraft[day].time = parts.join('-');
+}
+
+function agentSetRangeTime(day, idx, value) {
+  if (!agentDraft[day]) agentDraft[day] = {type:'range', time:'', note:''};
+  const parts = rangeParts(agentDraft[day].time);
   parts[idx] = value;
   agentDraft[day].time = parts.join('-');
 }
@@ -1647,6 +1682,7 @@ function renderAgentEditForm(agent, container) {
     let timeH = '';
     if (val==='late')  timeH = `<div class="time-cell"><span class="time-lbl" style="color:var(--warn)">משעה:</span><input class="time-inp" type="time" min="08:00" max="18:00" value="${c.time||''}" onchange="agentSetTime('${day}',this.value)"/></div>`;
     if (val==='early') timeH = `<div class="time-cell"><span class="time-lbl" style="color:var(--green)">עד שעה:</span><input class="time-inp" type="time" min="08:00" max="18:00" value="${c.time||''}" onchange="agentSetTime('${day}',this.value)"/></div>`;
+    if (val==='range') timeH = rangeInputsHTML(c.time, i => `oninput="agentSetRangeTime('${day}',${i},this.value)"`);
     if (val==='split') {
       const parts = (c.time||'').split('-');
       timeH = `<div style="display:flex;flex-direction:column;gap:4px;margin-top:6px">
@@ -1658,11 +1694,11 @@ function renderAgentEditForm(agent, container) {
     }
     const showNote = val !== 'none';
     const noteH = showNote ? `<input type="text" placeholder="הערה (חובה)" maxlength="60" value="${(c.note||'').replace(/"/g,'&quot;')}" id="note-${day}" onchange="agentSetNote('${day}',this.value)" style="margin-top:6px;width:100%;background:var(--bg);border:1px solid var(--border);border-radius:8px;color:var(--text);font-family:inherit;font-size:.82rem;padding:7px 10px;outline:none"/>` : '';
-    const stateColor = val==='off'?'var(--danger)':val==='late'?'var(--warn)':val==='early'?'var(--green)':val==='split'?'var(--purple)':'var(--border)';
+    const stateColor = val==='off'?'var(--danger)':val==='late'?'var(--warn)':val==='early'?'var(--green)':val==='split'?'var(--purple)':val==='range'?'var(--accent)':'var(--border)';
 
     if (isMobile) {
       // מובייל — כרטיס לכל יום
-      const borderColor = val==='off'?'rgba(220,68,68,.35)':val==='late'?'rgba(193,125,10,.35)':val==='early'?'rgba(31,157,85,.35)':val==='split'?'rgba(138,95,214,.35)':'var(--border)';
+      const borderColor = val==='off'?'rgba(220,68,68,.35)':val==='late'?'rgba(193,125,10,.35)':val==='early'?'rgba(31,157,85,.35)':val==='split'?'rgba(138,95,214,.35)':val==='range'?'rgba(88,166,255,.35)':'var(--border)';
       return `<div style="background:var(--surface);border:1.5px solid ${borderColor};border-radius:12px;padding:14px;margin-bottom:10px;box-shadow:0 1px 2px rgba(var(--shadow-rgb),.04)">
         <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px">
           <span style="font-weight:700;font-size:.95rem">יום ${day}</span>
@@ -1700,6 +1736,7 @@ function agentShowReview() {
   const container = document.getElementById('agentContent');
   const draft = {};
   let missingNote = [];
+  const badRange = [];
 
   const activeDaysR = (() => { try { const a=localAgents.find(x=>x.key===currentUser?.agentKey); return (a?.workDays?.length)?DAYS.filter(d=>a.workDays.includes(d)):DAYS; } catch(e){return DAYS;} })();
   activeDaysR.forEach(day => {
@@ -1708,18 +1745,23 @@ function agentShowReview() {
     const type = sel ? sel.value : 'none';
     const note = ninp ? ninp.value.trim() : (agentDraft[day]?.note||'');
     let time = '';
-    if (type === 'split') {
-      // אסוף מ-agentDraft שכבר עודכן ע"י agentSetSplitTime
+    if (type === 'split' || type === 'range') {
+      // אסוף מ-agentDraft שכבר עודכן ע"י agentSetSplitTime / agentSetRangeTime
       time = agentDraft[day]?.time || '';
     } else {
       const tinp = document.querySelector(`#tcell-${day} input[type="time"]`);
       time = tinp ? tinp.value : '';
     }
     draft[day] = { type, time, note };
-    if ((type==='off'||type==='late'||type==='early') && !note) {
+    if ((type==='off'||type==='late'||type==='early'||type==='range') && !note) {
       missingNote.push(day);
     }
+    if (type==='range' && !rangeIsValid(time)) badRange.push(day);
   });
+  if (badRange.length) {
+    showToast('⚠️ יש למלא שעת התחלה ושעת סיום (הסיום אחרי ההתחלה) ביום ' + badRange.join(', '));
+    return;
+  }
   // ימים שלא נבחרו — אפס אוטומטית
   DAYS.filter(d => !activeDaysR.includes(d)).forEach(day => {
     draft[day] = { type:'none', time:'', note:'' };
@@ -1752,8 +1794,8 @@ function agentShowReview() {
 
   agentDraft = draft;
 
-  const typeColor = {none:'var(--muted)', off:'var(--danger)', late:'var(--warn)', early:'var(--green)', split:'var(--purple)'};
-  const typeStyle = {none:'', off:'color:var(--danger);font-weight:700', late:'color:var(--warn);font-weight:700', early:'color:var(--green);font-weight:700', split:'color:var(--purple);font-weight:700'};
+  const typeColor = {none:'var(--muted)', off:'var(--danger)', late:'var(--warn)', early:'var(--green)', split:'var(--purple)', range:'var(--accent)'};
+  const typeStyle = {none:'', off:'color:var(--danger);font-weight:700', late:'color:var(--warn);font-weight:700', early:'color:var(--green);font-weight:700', split:'color:var(--purple);font-weight:700', range:'color:var(--accent);font-weight:700'};
   const actShiftLabel = ACTIVITY_SHIFTS[currentUser?.activity]?.single || null;
   const mvType = currentUser?.movementType || 'שיחות';
   const SHIFT_MAP = {
@@ -1761,7 +1803,8 @@ function agentShowReview() {
     early: actShiftLabel || '08:00–17:00',
     late:  actShiftLabel || '09:00–18:00',
     off:   'חופש',
-    split: (c) => { const p=(c.time||'').split('-'); return `🔀 ${p[0]||'?'}–${p[1]||'?'} | ${p[2]||'?'}–${p[3]||'?'}`; }
+    split: (c) => { const p=(c.time||'').split('-'); return `🔀 ${p[0]||'?'}–${p[1]||'?'} | ${p[2]||'?'}–${p[3]||'?'}`; },
+    range: (c) => { const [f,t]=rangeParts(c.time); return `${f||'?'}–${t||'?'}`; }
   };
 
   // הצג סוג מובמנט בסקירה
@@ -1776,8 +1819,7 @@ function agentShowReview() {
     const opt = COPTS.find(o=>o.v===c.type)||COPTS[0];
     const shift = typeof SHIFT_MAP[c.type] === 'function' ? SHIFT_MAP[c.type](c) : (SHIFT_MAP[c.type]||'');
     let timeStr = '';
-    if (c.type==='split'&&c.time) { const p=c.time.split('-'); timeStr=` (${p[0]}–${p[1]} | ${p[2]}–${p[3]})`; }
-    else if (c.time) timeStr = ` (${c.type==='late'?'מ-':'עד '}${c.time})`;
+    timeStr = constraintTimeText(c);
     const dot = c.type!=='none' ? `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${typeColor[c.type]};margin-left:6px;flex-shrink:0"></span>` : '';
     return `<div style="padding:8px 12px;background:var(--s2);border-radius:8px;margin-bottom:4px">
       <div style="display:flex;align-items:center;gap:6px">
@@ -1831,6 +1873,7 @@ async function agentBackToEdit() {
     }
     if (cell && c.type === 'late')  cell.innerHTML = `<div class="time-cell"><span class="time-lbl" style="color:var(--warn)">משעה:</span><input class="time-inp" type="time" min="08:00" max="18:00" value="${c.time||''}" onchange="agentSetTime('${day}',this.value)"/></div>`;
     if (cell && c.type === 'early') cell.innerHTML = `<div class="time-cell"><span class="time-lbl" style="color:var(--green)">עד שעה:</span><input class="time-inp" type="time" min="08:00" max="18:00" value="${c.time||''}" onchange="agentSetTime('${day}',this.value)"/></div>`;
+    if (cell && c.type === 'range') cell.innerHTML = rangeInputsHTML(c.time, i => `oninput="agentSetRangeTime('${day}',${i},this.value)"`);
   });
 }
 
@@ -1847,12 +1890,12 @@ async function agentConfirmAndSubmit() {
       const existing = agentDraft[day] || agent.constraints[day] || {type:'none',time:''};
       const newType  = sel ? sel.value : existing.type;
       // אילוץ חדש של התחלה מאוחרת/יציאה מוקדמת — שיבוץ קודם ליום הזה כבר לא רלוונטי
-      if ((newType === 'early' || newType === 'late') && newType !== (agent.constraints[day]?.type || 'none') && agent.managerShift) {
+      if ((newType === 'early' || newType === 'late' || newType === 'range') && newType !== (agent.constraints[day]?.type || 'none') && agent.managerShift) {
         agent.managerShift[day] = '';
       }
       agent.constraints[day] = {
         type: newType,
-        time: tinp ? tinp.value : existing.time,
+        time: (newType === 'range' || newType === 'split') ? (agentDraft[day]?.time ?? existing.time) : (tinp ? tinp.value : existing.time),
         note: ninp ? ninp.value : (existing.note||'')
       };
     });
@@ -1884,7 +1927,7 @@ function renderConstraintSummary(agent) {
   const rows = DAYS.map(day => {
     const c = agent.constraints[day]||{type:'none',time:''};
     const opt = COPTS.find(o=>o.v===c.type)||COPTS[0];
-    const timeStr = c.type==='split'&&c.time ? (() => { const p=c.time.split('-'); return ` (${p[0]}–${p[1]} | ${p[2]}–${p[3]})`; })() : c.time ? ` (${c.type==='late'?'משעה':'עד שעה'}: ${c.time})` : '';
+    const timeStr = constraintTimeText(c);
     return `<tr>
       <td style="padding:6px 14px;font-weight:700">יום ${day} ${WEEK_DATES[day].label}</td>
       <td style="padding:6px 10px">${opt.e} ${opt.l}${timeStr}</td>
@@ -2117,7 +2160,7 @@ async function saveWeeklySnapshot(auto) {
           shared:   shared[day].map(x => `${x.name} · ${x.shift} · ${x.activity}`),
           // אילוץ של כל נציג ביום (יציאה מוקדמת/התחלה מאוחרת/מפוצל/הערה) — להצגה בהיסטוריה
           cons: ['shift8','shift9','digital8','digital9','dayOff'].flatMap(row => sched[day][row])
-            .filter(a => (a.time && ['early','late','split'].includes(a.constraintType)) || a.note)
+            .filter(a => (a.time && ['early','late','split','range'].includes(a.constraintType)) || a.note)
             .map(a => ({ n: a.name, t: a.constraintType || '', tm: a.time || '', note: a.note || '' }))
         }))
       };
@@ -2171,6 +2214,10 @@ function histConstraintHTML(c) {
   if (c.type === 'split') {
     const p = c.time.split('-');
     return `<span class="pact"> 🔀${p[0]||''}–${p[1]||''}<br>↩${p[2]||''}–${p[3]||''}</span>`;
+  }
+  if (c.type === 'range') {
+    const [f, t] = rangeParts(c.time);
+    return `<span class="pact"> 😴${f} 🏃${t}</span>`;
   }
   if (c.type === 'early' || c.type === 'late')
     return `<span class="pact"> ${c.type==='early'?'🏃':'😴'}${c.time}</span>`;
@@ -3123,7 +3170,7 @@ async function sendScheduleEmailsToAll(agentList, sched) {
         assignedShifts[day] = '09:00–18:00';
       } else if (c.type === 'early') {
         assignedShifts[day] = '08:00–17:00';
-      } else if (c.type === 'late') {
+      } else if (c.type === 'late' || c.type === 'range') {
         assignedShifts[day] = '09:00–18:00';
       } else if (ms === '8') {
         assignedShifts[day] = '08:00–17:00';
@@ -3152,6 +3199,9 @@ function entryTakan(a, start, end) {
   } else if (a.constraintType === 'late' && a.time) {
     const [h, m] = a.time.split(':').map(Number);
     return Math.max(0, to - (h + m/60)) / FULL_SHIFT;
+  } else if (a.constraintType === 'range' && rangeIsValid(a.time)) {
+    const [f, t] = rangeParts(a.time);
+    return Math.max(0, Math.min(to, hhmmToNum(t)) - Math.max(from, hhmmToNum(f))) / FULL_SHIFT;
   }
   return 1;
 }
@@ -3221,7 +3271,7 @@ function buildSchedule(agentList, opts) {
           if      (ms === 'd8')        digital8.push(entry);
           else if (ms === 'd9')        digital9.push(entry);
           else if (c.type === 'early') digital8.push(entry);
-          else if (c.type === 'late')  digital9.push(entry);
+          else if (c.type === 'late' || c.type === 'range') digital9.push(entry);
           else                         digital9.push(entry);
         }
       } else if (isSingle) {
@@ -3232,7 +3282,7 @@ function buildSchedule(agentList, opts) {
         if      (ms === '8')         shift8.push(entry);
         else if (ms === '9')         shift9.push(entry);
         else if (c.type === 'early') shift8.push(entry);
-        else if (c.type === 'late')  shift9.push(entry);
+        else if (c.type === 'late' || c.type === 'range') shift9.push(entry);
         else                         shift9.push(entry);
       }
     });
@@ -3274,6 +3324,9 @@ function renderScheduleTable(sched, total, actFilter) {
       if (a.time && a.constraintType === 'split') {
         const p = a.time.split('-');
         tm = `<span class="pact"> 🔀${p[0]||''}–${p[1]||''}<br>↩${p[2]||''}–${p[3]||''}</span>`;
+      } else if (a.time && a.constraintType === 'range') {
+        const [f, t] = rangeParts(a.time);
+        tm = `<span class="pact"> 😴${f} 🏃${t}</span>`;
       } else if (a.time) {
         tm = `<span class="pact"> ${a.constraintType==='early'?'🏃':'😴'}${a.time}</span>`;
       }
@@ -3761,6 +3814,7 @@ function toggleEditAgent(safeKey) {
     let timeH = '';
     if (val==='late')  timeH = `<div class="time-cell" style="margin-top:4px"><span class="time-lbl" style="color:var(--warn)">משעה:</span><input class="time-inp" type="time" min="08:00" max="18:00" value="${c.time||''}" id="et-${safeKey}-${day}"/></div>`;
     if (val==='early') timeH = `<div class="time-cell" style="margin-top:4px"><span class="time-lbl" style="color:var(--green)">עד שעה:</span><input class="time-inp" type="time" min="08:00" max="18:00" value="${c.time||''}" id="et-${safeKey}-${day}"/></div>`;
+    if (val==='range') timeH = rangeInputsHTML(c.time, i => `id="et-r${i}-${safeKey}-${day}"`);
     return `<div style="display:flex;align-items:flex-start;gap:8px;padding:6px 8px;background:var(--bg);border-radius:7px;margin-bottom:4px">
       <span style="color:var(--muted);font-size:.78rem;min-width:58px;padding-top:6px;flex-shrink:0">יום ${day}<br><span style="font-size:.68rem">${WEEK_DATES[day].label}</span></span>
       <div style="flex:1">
@@ -3790,6 +3844,7 @@ function editSelChange(safeKey, day, sel) {
   const v = sel.value;
   if (v==='late')       cell.innerHTML = `<div class="time-cell"><span class="time-lbl" style="color:var(--warn)">משעה:</span><input class="time-inp" type="time" min="08:00" max="18:00" id="et-${safeKey}-${day}"/></div>`;
   else if (v==='early') cell.innerHTML = `<div class="time-cell"><span class="time-lbl" style="color:var(--green)">עד שעה:</span><input class="time-inp" type="time" min="08:00" max="18:00" id="et-${safeKey}-${day}"/></div>`;
+  else if (v==='range') cell.innerHTML = rangeInputsHTML('', i => `id="et-r${i}-${safeKey}-${day}"`);
   else                  cell.innerHTML = '';
 }
 
@@ -3802,11 +3857,21 @@ function cancelEdit(safeKey) {
 }
 
 function collectEditedConstraints(safeKey) {
+  const agent = localAgents.find(a => fbKey(a.key) === safeKey);
   const constraints = {};
   DAYS.forEach(day => {
     const sel  = document.getElementById(`ec-${safeKey}-${day}`);
     const tinp = document.getElementById(`et-${safeKey}-${day}`);
-    constraints[day] = { type: sel ? sel.value : 'none', time: tinp ? tinp.value : '' };
+    const type = sel ? sel.value : 'none';
+    const prev = agent?.constraints?.[day] || {};
+    let time = tinp ? tinp.value : '';
+    if (type === 'range') {
+      time = [0,1].map(i => document.getElementById(`et-r${i}-${safeKey}-${day}`)?.value || '').join('-');
+    } else if (type === 'split' && prev.type === 'split') {
+      time = prev.time || ''; // אין כאן שדות לפיצול — שומרים את השעות הקיימות
+    }
+    // ההערה לא נערכת כאן — שומרים את הקיימת (חוץ מיום שהפך לרגיל)
+    constraints[day] = { type, time, note: type === 'none' ? '' : (prev.note || '') };
   });
   return constraints;
 }
@@ -3816,7 +3881,10 @@ async function saveEditAgent(safeKey) {
   try {
     const agent = localAgents.find(a => fbKey(a.key) === safeKey);
     if (!agent) return;
-    agent.constraints = collectEditedConstraints(safeKey);
+    const edited = collectEditedConstraints(safeKey);
+    const bad = DAYS.filter(d => edited[d].type === 'range' && !rangeIsValid(edited[d].time));
+    if (bad.length) { showToast('⚠️ יש למלא שעת התחלה ושעת סיום (הסיום אחרי ההתחלה) ביום ' + bad.join(', ')); return; }
+    agent.constraints = edited;
     agent.submitted = true;
     if (!agent.submittedAt) agent.submittedAt = new Date().toLocaleString('he-IL', {day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'});
     if (!agent.submittedAtTs) agent.submittedAtTs = Date.now();
@@ -3833,7 +3901,10 @@ async function saveAndApproveAgent(safeKey) {
   try {
     const agent = localAgents.find(a => fbKey(a.key) === safeKey);
     if (!agent) return;
-    agent.constraints = collectEditedConstraints(safeKey);
+    const edited = collectEditedConstraints(safeKey);
+    const bad = DAYS.filter(d => edited[d].type === 'range' && !rangeIsValid(edited[d].time));
+    if (bad.length) { showToast('⚠️ יש למלא שעת התחלה ושעת סיום (הסיום אחרי ההתחלה) ביום ' + bad.join(', ')); return; }
+    agent.constraints = edited;
     agent.submitted = true;
     agent.approved  = true;
     await saveAgent(agent);
@@ -3879,14 +3950,14 @@ async function approveAgent(key) {
 }
 
 function buildScheduleText(agent, assignedShifts) {
-  const COPTS_MAP = {none:'רגיל', off:'חופש', late:'התחלה מאוחרת', early:'יציאה מוקדמת', split:'פיצול משמרת'};
+  const COPTS_MAP = {none:'רגיל', off:'חופש', late:'התחלה מאוחרת', early:'יציאה מוקדמת', split:'פיצול משמרת', range:'התחלה מאוחרת + יציאה מוקדמת'};
   const actShift  = ACTIVITY_SHIFTS[agent.activity];
   let lines = [];
   DAYS.forEach(day => {
     const c  = agent.constraints[day]||{type:'none',time:''};
     const ms = agent.managerShift?.[day] || '';
     const label = COPTS_MAP[c.type]||'רגיל';
-    const timeStr = c.type==='split'&&c.time ? (() => { const p=c.time.split('-'); return ` (${p[0]}–${p[1]} | ${p[2]}–${p[3]})`; })() : c.time ? ` (${c.type==='late'?'מ-':'עד '}${c.time})` : '';
+    const timeStr = constraintTimeText(c);
     let shift = assignedShifts?.[day] || '';
     if (!shift) {
       if      (c.type === 'off')    shift = 'חופש';
@@ -3894,7 +3965,7 @@ function buildScheduleText(agent, assignedShifts) {
       else if (ms === '8')          shift = '08:00–17:00';
       else if (ms === '9')          shift = '09:00–18:00';
       else if (c.type === 'early')  shift = '08:00–17:00';
-      else if (c.type === 'late')   shift = '09:00–18:00';
+      else if (c.type === 'late' || c.type === 'range') shift = '09:00–18:00';
       else                          shift = 'יקבע על ידי המנהל';
     }
     lines.push(`יום ${day} ${WEEK_DATES[day].label}: ${label}${timeStr} — ${shift}`);
@@ -3918,13 +3989,13 @@ function initEmailJS() {
 initEmailJS();
 
 function buildScheduleHTML(agent, assignedShifts) {
-  const COPTS_MAP = {none:'רגיל', off:'חופש', late:'התחלה מאוחרת', early:'יציאה מוקדמת', split:'פיצול משמרת'};
+  const COPTS_MAP = {none:'רגיל', off:'חופש', late:'התחלה מאוחרת', early:'יציאה מוקדמת', split:'פיצול משמרת', range:'התחלה מאוחרת + יציאה מוקדמת'};
   const actShift  = ACTIVITY_SHIFTS[agent.activity];
   const rows = DAYS.map(day => {
     const c  = agent.constraints[day]||{type:'none',time:''};
     const ms = agent.managerShift?.[day] || '';
     const label = COPTS_MAP[c.type]||'רגיל';
-    const timeStr = c.time ? ` (${c.type==='late'?'מ-':'עד '}${c.time})` : '';
+    const timeStr = constraintTimeText(c);
     let shift = assignedShifts?.[day] || '';
     if (!shift) {
       if      (c.type === 'off')    shift = 'חופש';
@@ -3932,11 +4003,11 @@ function buildScheduleHTML(agent, assignedShifts) {
       else if (ms === '8')          shift = '08:00–17:00';
       else if (ms === '9')          shift = '09:00–18:00';
       else if (c.type === 'early')  shift = '08:00–17:00';
-      else if (c.type === 'late')   shift = '09:00–18:00';
+      else if (c.type === 'late' || c.type === 'range') shift = '09:00–18:00';
       else                          shift = 'יקבע על ידי המנהל';
     }
     const isOff   = shift === 'חופש';
-    const isLate  = c.type === 'late'  || shift.includes('09:00');
+    const isLate  = c.type === 'late' || c.type === 'range' || shift.includes('09:00');
     const bgColor = isOff ? '#fff3f3' : isLate ? '#f0f7ff' : '#f0fff4';
     const bdColor = isOff ? '#ffcdd2' : isLate ? '#bbdefb' : '#c8e6c9';
     const shiftColor = isOff ? '#c62828' : isLate ? '#1565c0' : '#2e7d32';
@@ -4389,6 +4460,7 @@ function openScheduleEdit(safeKey) {
     let timeH = '';
     if (val==='late')  timeH = `<div class="time-cell" style="margin-top:4px"><span class="time-lbl" style="color:var(--warn)">משעה:</span><input class="time-inp" type="time" min="08:00" max="18:00" value="${c.time||''}" id="me-${safeKey}-${day}"/></div>`;
     if (val==='early') timeH = `<div class="time-cell" style="margin-top:4px"><span class="time-lbl" style="color:var(--green)">עד שעה:</span><input class="time-inp" type="time" min="08:00" max="18:00" value="${c.time||''}" id="me-${safeKey}-${day}"/></div>`;
+    if (val==='range') timeH = rangeInputsHTML(c.time, i => `id="me-r${i}-${safeKey}-${day}"`);
     if (val==='split') {
       const parts = (c.time||'').split('-');
       timeH = `<div style="display:flex;flex-direction:column;gap:4px;margin-top:4px">
@@ -4417,7 +4489,7 @@ function openScheduleEdit(safeKey) {
           font-size:.72rem;white-space:nowrap;cursor:pointer;font-family:inherit;font-weight:${curIsDigital?'700':'400'}">💻 דיגיטל</button>`;
 
       let shiftBtns = '';
-      if (val === 'none' || val === 'early' || val === 'late') {
+      if (val === 'none' || val === 'early' || val === 'late' || val === 'range') {
         const shift8Btn = `<button id="mb8-${safeKey}-${day}" onclick="modalShiftToggle('${safeKey}','${day}','${s8}')"
             style="padding:3px 8px;border-radius:6px;border:1px solid ${ms===s8?'var(--green)':'var(--border)'};
             background:${ms===s8?'rgba(63,185,80,.15)':'var(--bg)'};color:${ms===s8?'var(--green)':'var(--muted)'};
@@ -4486,6 +4558,7 @@ function modalSelChange(safeKey, day, sel) {
   const v = sel.value;
   if (v==='late')       cell.innerHTML = `<div class="time-cell"><span class="time-lbl" style="color:var(--warn)">משעה:</span><input class="time-inp" type="time" min="08:00" max="18:00" id="me-${safeKey}-${day}"/></div>`;
   else if (v==='early') cell.innerHTML = `<div class="time-cell"><span class="time-lbl" style="color:var(--green)">עד שעה:</span><input class="time-inp" type="time" min="08:00" max="18:00" id="me-${safeKey}-${day}"/></div>`;
+  else if (v==='range') cell.innerHTML = rangeInputsHTML('', i => `id="me-r${i}-${safeKey}-${day}"`);
   else                  cell.innerHTML = '';
   // הצג/הסתר שדה הערה
   if (noteCell) {
@@ -4537,6 +4610,9 @@ async function saveModalEdit(safeKey, andApprove) {
   try {
     const agent = localAgents.find(a => fbKey(a.key) === safeKey);
     if (!agent) return;
+    const badRange = DAYS.filter(day => document.getElementById(`ms-${safeKey}-${day}`)?.value === 'range'
+      && !rangeIsValid([0,1].map(i => document.getElementById(`me-r${i}-${safeKey}-${day}`)?.value || '').join('-')));
+    if (badRange.length) { showToast('⚠️ יש למלא שעת התחלה ושעת סיום (הסיום אחרי ההתחלה) ביום ' + badRange.join(', ')); return; }
     DAYS.forEach(day => {
       const sel   = document.getElementById(`ms-${safeKey}-${day}`);
       const type  = sel ? sel.value : 'none';
@@ -4547,13 +4623,15 @@ async function saveModalEdit(safeKey, andApprove) {
         const p2 = document.getElementById(`me-s2-${safeKey}-${day}`)?.value || '';
         const p3 = document.getElementById(`me-s3-${safeKey}-${day}`)?.value || '';
         time = [p0,p1,p2,p3].join('-');
+      } else if (type === 'range') {
+        time = [0,1].map(i => document.getElementById(`me-r${i}-${safeKey}-${day}`)?.value || '').join('-');
       } else {
         time = document.getElementById(`me-${safeKey}-${day}`)?.value || '';
       }
       const ninp  = document.getElementById(`mnote-${safeKey}-${day}`);
       const existingNote = agent.constraints[day]?.note || '';
       const prevType = agent.constraints[day]?.type || 'none';
-      if ((type === 'early' || type === 'late') && type !== prevType && !_modalShiftTouched[day] && agent.managerShift) {
+      if ((type === 'early' || type === 'late' || type === 'range') && type !== prevType && !_modalShiftTouched[day] && agent.managerShift) {
         agent.managerShift[day] = '';
       }
       agent.constraints[day] = { type, time, note: ninp ? ninp.value.trim() : existingNote };
@@ -4691,8 +4769,8 @@ function renderStats() {
     DAYS.forEach(day => {
       const c = agent.constraints[day]||{type:'none'};
       if (c.type==='off')   byActivity[a].offDays++;
-      if (c.type==='late')  byActivity[a].lateDays++;
-      if (c.type==='early') byActivity[a].earlyDays++;
+      if (c.type==='late'  || c.type==='range') byActivity[a].lateDays++;
+      if (c.type==='early' || c.type==='range') byActivity[a].earlyDays++;
     });
   });
 
